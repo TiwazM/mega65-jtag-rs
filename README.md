@@ -63,6 +63,21 @@ By default this uploads the `remotesd` helper from mega65-tools into C64 memory
 resident for faster repeat use). `--direct` instead drives the SD controller
 registers through the monitor: slow, but touches nothing in memory.
 
+`--eth` goes through the MEGA65's Ethernet port instead of the USB cable, the
+way `mega65_ftp -e` does, and needs no serial connection at all. Plug the
+MEGA65 into the same network as the computer (or straight into it with a
+cable), then press SHIFT+£ on it so the power light blinks (remote control;
+needs DIP switch 2, set at the factory since 2024). No IP addresses are
+involved: the MEGA65 announces its IPv6 link-local address and `m65rs` finds
+it (`--eth-if en0` limits the search to one interface, `--eth-addr
+fe80::…%en0` skips it). Starting resets the MEGA65 and loads mega65-tools'
+`remotesd_eth` helper; `--keep` leaves it running so the next `--eth`
+command starts at once, otherwise it is stopped (and the MEGA65 resets) at
+the end. `ETHLOAD.M65` must be in the card's root, as for mega65_ftp. Several
+requests are kept in flight at once (`--eth-window N`; 28 on R3-R6, where
+mega65_ftp uses 3 on the R5/R6). Measured over Wi-Fi to an R6: downloads ~680
+KB/s with mega65_ftp, against ~120 KB/s over the serial helper.
+
 `put` stores each file in one unbroken run of clusters when the card has one
 (the way mega65_ftp does) and otherwise falls back to a fragmented chain. Disk
 images (`.d81`, `.d64`, `.d71`, `.d65`) must be contiguous for the Hypervisor
@@ -219,7 +234,8 @@ builds the same on macOS, Windows and Linux):
   contiguous-when-possible layout as
   `m65rs sd put`, with the choice shown as three radio buttons, and report
   whether the file landed in one piece; fast mode runs the mega65-tools helper
-  on the MEGA65 and Leave SD mode returns it to BASIC, gentle mode drives the SD
+  on the MEGA65 and Leave SD mode returns it to BASIC, network mode does the
+  same over the MEGA65's Ethernet port (no USB cable needed), gentle mode drives the SD
   registers directly, slowly, pausing the CPU only during each transfer), a
   Drives tab (the Hypervisor's mounted disk images, named when the SD card
   tab has listed the root, its DOS status, and a virtual drive that serves a
@@ -330,6 +346,21 @@ The SD helper protocol, FAT32 layout and the Xilinx configuration sequence follo
 mega65-tools (`mega65_ftp.c`, `remotesd.c`, `fpgajtag`). The helper binary in
 `assets/remotesd.prg` is the GPL `remotesd` program from mega65-tools.
 
+Ethernet (`src/ethernet.rs`) follows `mega65_ftp -e`: UDP port 4510 over IPv6
+link-local. In remote-control mode the MEGA65 sends `mega65` to `ff02::1` every
+second; a packet with `65GSKEYCODE` and key code $8000 at offset $24 makes the
+Hypervisor load `ETHLOAD.M65`, which then runs each arriving packet as a small
+program ("ethlet"). The `dma_load` ethlet copies 1 KB into memory and echoes
+itself as the acknowledgement; that uploads `remotesd_eth` to $0801, and
+`all_done_basic2` resets to C64 mode and RUNs it. The helper then takes
+`mreq` requests (16-bit sequence number at bytes 4-5, opcode at 6) and answers
+`mrsp`: $FD hello (it then only listens to that source port), $04 read up to
+128 sectors (one reply per sector), $02 write a sector or a batch of 2-128
+consecutive sectors (cached at $40000 and written as one multi-sector write,
+then read back and verified by the helper), $11 read memory, $12 mount, $FF
+quit (resets the MEGA65). Single writes must carry the current batch counter,
+never an older one, or the helper stops with a fatal error.
+
 ## Acknowledgements
 
 This builds on the work of the MEGA65 community. In particular:
@@ -338,7 +369,9 @@ This builds on the work of the MEGA65 community. In particular:
   Oliver Graf, Gurce Isikyildiz and contributors, GPL-3): the `remotesd` SD helper
   is included as is, the screen renderer is a Rust adaptation of `screen_shot.c`,
   the disassembler's opcode table comes from `m65dbg`, and the SD, FAT32 and
-  monitor code follow `mega65_ftp` and `m65`.
+  monitor code follow `mega65_ftp` and `m65`; Ethernet SD access uses the
+  `remotesd_eth` helper and etherload ethlets as is and follows Robert
+  Steffens' Ethernet protocol in `mega65_ftp` and `etherload`.
 * fpgajtag (John Ankcorn, Quanta Research Cambridge, MIT): the JTAG configuration
   sequence follows it.
 * The [MEGA65 User's Guide and Compendium](https://github.com/MEGA65/mega65-user-guide)

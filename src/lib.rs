@@ -15,6 +15,7 @@
 pub mod basic;
 pub mod disasm;
 pub mod dma;
+pub mod ethernet;
 pub mod fat32;
 pub mod jtag;
 pub mod live;

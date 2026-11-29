@@ -409,6 +409,21 @@ struct SdArgs {
     /// Leave the helper running on the MEGA65 (faster next time).
     #[arg(long, global = true)]
     keep: bool,
+    /// Use the MEGA65's Ethernet port instead of the USB/JTAG cable. Turn on
+    /// remote control first with SHIFT+£ (the power light blinks). Needs no
+    /// IP setup: works on a home network or a direct cable. Resets the MEGA65
+    /// when it starts, and again when it finishes unless --keep.
+    #[arg(long, global = true)]
+    eth: bool,
+    /// The MEGA65's IPv6 address, e.g. fe80::1%en0 (default: wait for it to announce itself).
+    #[arg(long, global = true, value_name = "ADDR")]
+    eth_addr: Option<String>,
+    /// Only look for the MEGA65 on this network interface (name or index).
+    #[arg(long, global = true, value_name = "IF")]
+    eth_if: Option<String>,
+    /// Ethernet requests in flight at once (default: 28 on R3-R6, 3 otherwise).
+    #[arg(long, global = true, value_name = "N")]
+    eth_window: Option<usize>,
     #[command(subcommand)]
     cmd: SdCmd,
 }
@@ -1168,6 +1183,9 @@ fn monitor_repl(mon: &mut Monitor) -> anyhow::Result<()> {
 }
 
 fn sd_cmd(cli: &Cli, args: &SdArgs) -> anyhow::Result<()> {
+    if args.eth || args.eth_addr.is_some() || args.eth_if.is_some() {
+        return sd_eth(args);
+    }
     let mon = connect(cli)?;
     let mut mach = Machine::new(mon);
     if args.direct {
@@ -1197,6 +1215,84 @@ fn sd_cmd(cli: &Cli, args: &SdArgs) -> anyhow::Result<()> {
         }
         r
     }
+}
+
+/// Where `--keep` remembers a helper left running over Ethernet.
+fn eth_session_file() -> std::path::PathBuf {
+    std::env::temp_dir().join("m65rs-eth-helper")
+}
+
+fn sd_eth(args: &SdArgs) -> anyhow::Result<()> {
+    use mega65::ethernet::{self, EthOptions, EthSd};
+    if args.direct {
+        bail!("--direct and --eth don't mix");
+    }
+    let iface = match &args.eth_if {
+        Some(n) => Some(ethernet::interface_index(n).with_context(|| format!("unknown network interface '{n}'"))?),
+        None => None,
+    };
+    let wanted = match &args.eth_addr {
+        Some(a) => Some(ethernet::parse_peer(a)?),
+        None => None,
+    };
+    // A helper that an earlier `--keep` left running?
+    let saved = std::fs::read_to_string(eth_session_file()).ok().and_then(|s| {
+        let mut it = s.split_whitespace();
+        let peer = ethernet::parse_peer(it.next()?).ok()?;
+        let counter = u8::from_str_radix(it.next()?, 16).ok()?;
+        Some((peer, counter))
+    });
+    let _ = std::fs::remove_file(eth_session_file());
+    let mut attached = None;
+    if let Some((peer, counter)) = saved {
+        if wanted.map_or(true, |w| w.ip() == peer.ip()) {
+            let mut o = EthOptions::for_peer(peer);
+            o.window = args.eth_window;
+            if let Ok(d) = EthSd::attach(&o, counter) {
+                eprintln!("using the SD helper still running on {peer}");
+                attached = Some((d, peer));
+            }
+        }
+    }
+    let (mut dev, peer) = match attached {
+        Some(x) => x,
+        None => {
+            let peer = match wanted {
+                Some(p) => p,
+                None => {
+                    eprintln!("looking for a MEGA65 on the network (press SHIFT+£ on it if its power light isn't blinking)...");
+                    ethernet::discover(Duration::from_secs(5), iface)?
+                }
+            };
+            let mut o = EthOptions::for_peer(peer);
+            o.window = args.eth_window;
+            eprintln!("found {peer}; starting the SD helper (this resets the MEGA65)");
+            (EthSd::start(&o)?, peer)
+        }
+    };
+    let st = dev.stats();
+    eprintln!("connected: model ${:02X}, {} requests in flight", st.model, st.window);
+    let t0 = std::time::Instant::now();
+    let result = if let Some(name) = args.cmd.is_mount() {
+        dev.mount(name).map(|_| println!("asked the Hypervisor to mount {name}")).map_err(anyhow::Error::from)
+    } else if let SdCmd::VerifyMultiwrite { .. } = &args.cmd {
+        Err(anyhow::anyhow!("verify-multiwrite needs the serial helper (run without --eth)"))
+    } else {
+        let mut fs = Fat32::open(dev)?;
+        let r = sd_run(&mut fs, &args.cmd);
+        let c = fs.close();
+        dev = fs.cache.dev;
+        r.and(c.map_err(anyhow::Error::from))
+    };
+    let st = dev.stats();
+    eprintln!("{:.1} s over Ethernet ({} resends, round trip {:.1} ms)", t0.elapsed().as_secs_f64(), st.retransmits, st.srtt_ms);
+    if args.keep && result.is_ok() {
+        let addr = format!("{}%{}", peer.ip(), peer.scope_id());
+        let _ = std::fs::write(eth_session_file(), format!("{addr} {:02x}\n", dev.counter()));
+    } else {
+        dev.quit().context("stopping the SD helper")?;
+    }
+    result
 }
 
 fn progress_bar(done: u64, total: u64) {

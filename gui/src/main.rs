@@ -164,13 +164,18 @@ fn selftest_basic(device: String, file: String) {
 /// `STUDIOTEST` folder, download it again and compare, then delete the folder.
 /// `direct` uses the slow register path (the helper's replies never reach
 /// Xemu's monitor socket, so that is the only way to test on Xemu).
+/// DEVICE `eth` goes over the MEGA65's Ethernet port instead (no serial
+/// connection; remote control must be on).
 fn selftest_sd(device: String, file: Option<String>, direct: bool) {
     use backend::{Backend, Cmd, Event, SdOp};
     use std::time::{Duration, Instant};
     let b = Backend::start(egui::Context::default());
     b.send(Cmd::SetLive { enabled: false, interval: Duration::from_millis(500), screen: false });
-    b.send(Cmd::Connect { device, baud: 2_000_000 });
-    let sd = |op: SdOp| Cmd::Sd { op, direct, force: true };
+    let eth = device == "eth";
+    if !eth {
+        b.send(Cmd::Connect { device, baud: 2_000_000 });
+    }
+    let sd = |op: SdOp| Cmd::Sd { op, direct, force: true, eth };
     let mut script = vec![sd(SdOp::List { path: "/".into() })];
     let back = std::env::temp_dir().join(format!("m65-studio-sd-selftest-{}", std::process::id()));
     if let Some(f) = &file {
@@ -395,7 +400,7 @@ fn selftest_mount(device: String, path: String) {
     let b = Backend::start(egui::Context::default());
     b.send(Cmd::SetLive { enabled: false, interval: Duration::from_millis(500), screen: false });
     b.send(Cmd::Connect { device, baud: 2_000_000 });
-    let sd = |op: SdOp| Cmd::Sd { op, direct: false, force: true };
+    let sd = |op: SdOp| Cmd::Sd { op, direct: false, force: true, eth: false };
     b.send(sd(SdOp::List { path: "/".into() }));
     b.send(sd(SdOp::Mount { path }));
     b.send(sd(SdOp::List { path: "/".into() }));

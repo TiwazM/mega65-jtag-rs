@@ -57,6 +57,8 @@ struct Settings {
     sd_direct: bool,
     /// SD tab: let the helper replace a program that is loaded in memory.
     sd_force: bool,
+    /// SD tab: go through the MEGA65's Ethernet port (overrides sd_direct).
+    sd_eth: bool,
     sd_layout: SdLayout,
     /// Directory shown on the card.
     sd_path: String,
@@ -150,6 +152,7 @@ impl Default for Settings {
             search_value: String::new(),
             sd_direct: false,
             sd_force: false,
+            sd_eth: false,
             sd_layout: SdLayout::Auto,
             sd_path: "/".into(),
             vf011_path: String::new(),
@@ -452,8 +455,10 @@ impl StudioApp {
                     self.mega_scanlines = None;
                     self.prof_on = false;
                     self.sd.busy = false;
-                    self.sd.listed = None;
-                    self.sd.helper_up = false;
+                    if !self.s.sd_eth {
+                        self.sd.listed = None;
+                        self.sd.helper_up = false;
+                    }
                     self.drives.serving = None;
                     self.status = "not connected".into();
                     self.regs = None;
@@ -1779,11 +1784,11 @@ impl StudioApp {
         self.sd.busy = true;
         self.sd.result = None;
         self.sd.confirm_delete = None;
-        if !self.s.sd_direct {
+        if !self.s.sd_direct || self.s.sd_eth {
             // Mount stops the helper to get back to BASIC 65.
             self.sd.helper_up = !matches!(op, SdOp::Quit | SdOp::Mount { .. });
         }
-        self.backend.send(Cmd::Sd { op, direct: self.s.sd_direct, force: self.s.sd_force });
+        self.backend.send(Cmd::Sd { op, direct: self.s.sd_direct && !self.s.sd_eth, force: self.s.sd_force, eth: self.s.sd_eth });
     }
 
     fn sd_upload(&mut self, local: PathBuf) {
@@ -1797,9 +1802,19 @@ impl StudioApp {
         ui.label(RichText::new("Copy files between this computer and the SD card in the MEGA65. Uploads go into one unbroken run of clusters when the card has room, which disk images need before the MEGA65 can mount them. A disk image (.d81, .d64, .d71, .d65) in any folder can be put on drive 8 with Mount on MEGA65: Studio resets the MEGA65 to the BASIC 65 prompt (stopping the helper; a running program is lost) and types CHDIR and MOUNT for it, so the card's working directory stays in that folder.").weak().small());
         ui.horizontal_wrapped(|ui| {
             ui.label("Transfer:");
-            ui.radio_value(&mut self.s.sd_direct, false, "fast (helper program)").on_hover_text("runs mega65-tools' remotesd helper on the MEGA65; about 160 KB/s");
-            ui.radio_value(&mut self.s.sd_direct, true, "gentle (direct, slow)").on_hover_text("drives the SD controller through the monitor; nothing in memory changes, but the CPU is paused during each transfer and it is many times slower");
-            if !self.s.sd_direct {
+            let (eth, direct) = (self.s.sd_eth, self.s.sd_direct);
+            if ui.radio(!eth && !direct, "fast (helper program)").on_hover_text("runs mega65-tools' remotesd helper on the MEGA65 over the USB cable; about 160 KB/s").clicked() {
+                self.s.sd_eth = false;
+                self.s.sd_direct = false;
+            }
+            if ui.radio(eth, "network (Ethernet)").on_hover_text("runs mega65-tools' remotesd_eth helper and talks to it through the MEGA65's Ethernet port: no USB cable needed, several times faster. Turn on remote control first with SHIFT+\u{a3} on the MEGA65 (the power light blinks)").clicked() {
+                self.s.sd_eth = true;
+            }
+            if ui.radio(!eth && direct, "gentle (direct, slow)").on_hover_text("drives the SD controller through the monitor; nothing in memory changes, but the CPU is paused during each transfer and it is many times slower").clicked() {
+                self.s.sd_eth = false;
+                self.s.sd_direct = true;
+            }
+            if !self.s.sd_direct && !self.s.sd_eth {
                 ui.checkbox(&mut self.s.sd_force, "replace the program in memory").on_hover_text("the helper is a C64 program at $0801; without this the transfer refuses to start while a program is loaded");
             }
             ui.separator();
@@ -1809,7 +1824,9 @@ impl StudioApp {
             ui.radio_value(&mut self.s.sd_layout, SdLayout::Fragmented, "fragmented is fine").on_hover_text("take free clusters in order, the way older versions did");
         });
         ui.label(
-            RichText::new(if self.s.sd_direct {
+            RichText::new(if self.s.sd_eth {
+                "Network mode finds the MEGA65 on your network (or a cable straight to this computer); no IP addresses to set. Press SHIFT+\u{a3} on the MEGA65 first so its power light blinks. The first transfer resets the MEGA65 and loads a helper program; it stays there between transfers until Leave SD mode."
+            } else if self.s.sd_direct {
                 "Gentle mode pauses the MEGA65 while it reads or writes the card and resumes it afterwards. A game with music will stutter."
             } else {
                 "Fast mode switches the MEGA65 to C64 mode and loads a small helper program, replacing whatever was in memory. It stays there between transfers; Leave SD mode stops it and resets the MEGA65 to the BASIC 65 prompt."
@@ -1817,7 +1834,7 @@ impl StudioApp {
             .weak()
             .small(),
         );
-        let en = self.connected && !self.busy && !self.sd.busy;
+        let en = (self.connected || self.s.sd_eth) && !self.busy && !self.sd.busy;
         ui.horizontal(|ui| {
             ui.label("Folder:");
             let r = ui.add(egui::TextEdit::singleline(&mut self.s.sd_path).desired_width(240.0).hint_text("/"));
@@ -1849,15 +1866,15 @@ impl StudioApp {
                 self.sd.new_dir.clear();
                 self.sd_send(SdOp::Mkdir { path });
             }
-            if self.sd.helper_up && !self.s.sd_direct {
+            if self.sd.helper_up && (!self.s.sd_direct || self.s.sd_eth) {
                 ui.separator();
                 if ui.add_enabled(en, egui::Button::new("Leave SD mode")).on_hover_text("stop the helper program and reset the MEGA65 to the BASIC 65 prompt (a mounted disk image stays mounted)").clicked() {
                     self.sd_send(SdOp::Quit);
                 }
             }
         });
-        if !self.connected {
-            ui.label(RichText::new("connect to a MEGA65 first").weak());
+        if !self.connected && !self.s.sd_eth {
+            ui.label(RichText::new("connect to a MEGA65 first, or choose network").weak());
         }
         let red = Color32::from_rgb(230, 90, 90);
         let green = Color32::from_rgb(90, 190, 90);
@@ -1881,7 +1898,7 @@ impl StudioApp {
         });
         ui.separator();
         let Some(listed) = self.sd.listed.clone() else {
-            if self.connected && !self.sd.busy {
+            if (self.connected || self.s.sd_eth) && !self.sd.busy {
                 ui.label(RichText::new("Press Show card to list the SD card's root folder.").weak());
             }
             return;

@@ -25,6 +25,9 @@ repository is GPL-3 too.
 |---|---|---|
 | `remotesd` SD card helper (`src/utilities/remotesd.c`), the 6502 program uploaded to the MEGA65 for fast SD access | **copied** as a binary: the `helperroutine[]` blob taken unchanged from an official `mega65_ftp` release build (7492 bytes) | `assets/remotesd.prg`, embedded by `src/sdcard.rs` |
 | The `remotesd` job protocol, SD register use and FAT32 file operations of `mega65_ftp.c` | **adapted** | `src/sdcard.rs`, `src/fat32.rs` |
+| `remotesd_eth` Ethernet SD helper (`src/utilities/remotesd_eth.c`) | **copied** as a binary: the `helperroutine_eth[]` blob taken unchanged from an official `mega65_ftp` release build (12466 bytes) | `assets/remotesd_eth.prg`, embedded by `src/ethernet.rs` |
+| Etherload ethlets `ethlet_dma_load`, `ethlet_echo`, `ethlet_all_done_basic2` (`src/tools/etherload/*.a65`) | **copied** as binaries from the same build; the patch offsets were worked out from the `.a65` sources | `assets/ethlet_*.bin`, embedded by `src/ethernet.rs` |
+| Ethernet discovery, wake-up, upload and `mreq`/`mrsp` job protocol of `etherload_common.c` and the Ethernet parts of `mega65_ftp.c` (Robert Steffens and contributors) | **adapted**: rewritten in Rust with an adaptive resend timer, and a larger send window on the R5/R6 | `src/ethernet.rs` |
 | Screen renderer `screen_shot.c` (border/pipeline offsets, 16-bit character mode, FCM/NCM glyphs, palettes) | **adapted**: the rendering logic was rewritten in Rust from it; the GOTOX, FCM-transparency and V400 row-height handling were then fixed and verified on a real MEGA65 | `src/screen.rs` |
 | `m65dbg` 45GS02 opcode table (`gs4510.c`, 4502 personality) | **copied** (the mnemonic and addressing-mode table) | `src/disasm.rs` |
 | Serial monitor protocol and the loading/keyboard tricks of `m65.c`, `m65common.c`, `monitor_upload.c` | **consulted** | `src/monitor.rs`, `src/machine.rs` |
@@ -33,6 +36,10 @@ repository is GPL-3 too.
 Source for the copied `remotesd.prg` is `src/utilities/remotesd.c` in mega65-tools
 (checked against commit `44c63d2`; every protocol string in the binary matches that
 source). It is built with cc65 and mega65-libc, see the mega65-tools `Makefile`.
+The Ethernet helper and ethlets came from the `mega65_ftp` bundled with M65Connect
+(version 20251015.20-develo-a0d93a1, whose `remotesd` blob is byte-identical to
+ours); their sources are `src/utilities/remotesd_eth.c` and
+`src/tools/etherload/ethlet_*.a65` in mega65-tools.
 
 ### fpgajtag (inside mega65-tools)
 

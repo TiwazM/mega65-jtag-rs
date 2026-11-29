@@ -77,7 +77,10 @@ pub enum Cmd {
     /// monitor (slow, pauses the CPU, touches no memory); otherwise the
     /// mega65-tools helper program is put in C64 memory and stays resident
     /// until `SdOp::Quit`. `force` lets the helper replace a loaded program.
-    Sd { op: SdOp, direct: bool, force: bool },
+    /// `eth` uses the MEGA65's Ethernet port instead (mega65-tools'
+    /// remotesd_eth helper, kept running until `SdOp::Quit`); it needs no
+    /// serial connection.
+    Sd { op: SdOp, direct: bool, force: bool, eth: bool },
     /// Read the Hypervisor's DOS state and the F011 disk-image registers.
     Hyppo,
     /// Fill `[start, end)` with a byte.
@@ -221,6 +224,8 @@ struct Worker {
     watches: Vec<(u32, u8)>,
     search: Option<mega65::memsearch::Search>,
     vf011: Option<mega65::vf011::VirtualF011>,
+    /// The SD helper running over Ethernet, between SD operations.
+    eth_sd: Option<mega65::ethernet::EthSd>,
     /// Keys `HoldKeys` has down, and when they were last changed.
     held_keys: Vec<u8>,
     keys_changed: Instant,
@@ -250,6 +255,7 @@ impl Worker {
             watches: Vec::new(),
             search: None,
             vf011: None,
+            eth_sd: None,
             held_keys: Vec::new(),
             keys_changed: Instant::now(),
         }
@@ -647,7 +653,7 @@ impl Worker {
                 self.interval = interval;
                 self.live_screen = screen;
             }
-            Cmd::Sd { op, direct, force } => {
+            Cmd::Sd { op, direct, force, eth } => {
                 // The profiler would fight the transfer for the link; pause it.
                 let was = self.prof_on;
                 self.prof_on = false;
@@ -659,7 +665,7 @@ impl Worker {
                         m.mon.capture_vf011 = false;
                     }
                 }
-                let r = self.sd(&op, direct, force);
+                let r = if eth { self.sd_eth(&op) } else { self.sd(&op, direct, force) };
                 if serving {
                     if let Some(m) = self.mach.as_mut() {
                         m.mon.capture_vf011 = true;
@@ -682,8 +688,12 @@ impl Worker {
                     Err(e) => {
                         self.log(format!("SD: {e}"));
                         self.emit(Event::SdDone(Err(e.to_string())));
+                        if eth {
+                            // Whatever state it is in, don't try to reuse it.
+                            self.eth_sd = None;
+                        }
                         // A dead link is the likeliest cause of a timeout; verify with a sync.
-                        if self.mach.as_mut().map(|m| m.mon.sync().is_err()).unwrap_or(false) {
+                        if !eth && self.mach.as_mut().map(|m| m.mon.sync().is_err()).unwrap_or(false) {
                             self.mach = None;
                             self.emit(Event::Disconnected);
                         }
@@ -748,6 +758,11 @@ impl Worker {
     /// do the work, close it again. The helper stays resident between calls so
     /// the next one starts quickly; `SdOp::Quit` ends it.
     fn sd(&mut self, op: &SdOp, direct: bool, force: bool) -> mega65::Result<SdResult> {
+        if let Some(mut e) = self.eth_sd.take() {
+            // The Ethernet helper is in memory; stop it (it resets the MEGA65).
+            let _ = e.quit();
+            std::thread::sleep(Duration::from_millis(1500));
+        }
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let mut progress = move |done: u64, total: u64| {
@@ -788,6 +803,64 @@ impl Worker {
         let mut fs = Fat32::open(dev)?;
         let r = sd_op(&mut fs, op, &mut progress);
         fs.close()?;
+        r
+    }
+
+    /// Run one SD operation over Ethernet. The first one finds the MEGA65
+    /// (which must be in remote-control mode) and starts the helper, which
+    /// resets it; the helper then stays running until `SdOp::Quit`.
+    fn sd_eth(&mut self, op: &SdOp) -> mega65::Result<SdResult> {
+        use mega65::ethernet::{discover, EthOptions, EthSd};
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let mut progress = move |done: u64, total: u64| {
+            let _ = tx.send(Event::SdProgress(Some((done, total))));
+            ctx.request_repaint();
+        };
+        match op {
+            SdOp::Quit | SdOp::Mount { .. } => {
+                if let Some(mut e) = self.eth_sd.take() {
+                    e.quit()?;
+                    // The helper resets the MEGA65; give it time before typing at it.
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                if let SdOp::Mount { path } = op {
+                    let m = self.mach().map_err(|_| mega65::Error::Other("mounting types MOUNT at the BASIC prompt, which needs the USB cable connected".into()))?;
+                    return mount_image(m, path);
+                }
+                if let Ok(m) = self.mach() {
+                    m.reset_to_prompt()?;
+                    return Ok(SdResult { message: "SD helper stopped; the MEGA65 restarted at the BASIC 65 prompt".into(), listing: None });
+                }
+                return Ok(SdResult { message: "SD helper stopped; the MEGA65 restarted".into(), listing: None });
+            }
+            _ => {}
+        }
+        let dev = match self.eth_sd.take() {
+            Some(d) => d,
+            None => {
+                self.log("SD over Ethernet: looking for the MEGA65 (SHIFT+\u{a3} turns on remote control; the power light blinks)");
+                let peer = discover(Duration::from_secs(5), None)?;
+                self.log(format!("SD over Ethernet: found {peer}, starting the helper (the MEGA65 resets)"));
+                let d = EthSd::start(&EthOptions::for_peer(peer))?;
+                let st = d.stats();
+                self.log(format!("SD over Ethernet: connected, model ${:02X}, {} requests in flight", st.model, st.window));
+                d
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let mut fs = Fat32::open(dev)?;
+        let r = sd_op(&mut fs, op, &mut progress);
+        let c = fs.close();
+        let dev = fs.cache.dev;
+        let st = dev.stats();
+        if matches!(op, SdOp::Put { .. } | SdOp::Get { .. }) {
+            self.log(format!("SD over Ethernet: {:.1} s, {} resends, round trip {:.1} ms", t0.elapsed().as_secs_f64(), st.retransmits, st.srtt_ms));
+        }
+        if r.is_ok() && c.is_ok() {
+            self.eth_sd = Some(dev);
+        }
+        c?;
         r
     }
 
