@@ -90,6 +90,8 @@ pub struct Fat32<D: BlockDevice> {
     /// Clusters allocated minus freed since the last FSInfo update.
     alloc_delta: i64,
     next_free_hint: u32,
+    /// Set (from another thread) to stop a file read or write at the next cluster.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 fn u16at(b: &[u8], o: usize) -> u16 {
@@ -150,6 +152,7 @@ impl<D: BlockDevice> Fat32<D> {
             cwd: "/".into(),
             cwd_cluster: root_cluster,
             alloc_delta: 0,
+            cancel: None,
             next_free_hint: 2,
         };
         if let Some((_, next)) = fs.fsinfo()? {
@@ -310,6 +313,10 @@ impl<D: BlockDevice> Fat32<D> {
     }
 
     /// Link `clusters` into a chain ending in end-of-chain.
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     fn link_chain(&mut self, clusters: &[u32]) -> Result<()> {
         for (i, &c) in clusters.iter().enumerate() {
             let next = clusters.get(i + 1).copied().unwrap_or(0x0fff_ffff);
@@ -551,6 +558,9 @@ impl<D: BlockDevice> Fat32<D> {
             }
             let first = self.cluster_sector(chain[i]);
             let nsec = ((j - i + 1) * self.spc as usize).min(remaining.div_ceil(SECTOR));
+            if self.cancelled() {
+                return Err(Error::Cancelled(format!("download of {path} cancelled")));
+            }
             let data = self.cache.dev.read_sectors(first, nsec)?;
             let n = data.len().min(remaining);
             out.extend_from_slice(&data[..n]);
@@ -611,14 +621,24 @@ impl<D: BlockDevice> Fat32<D> {
         let plan = self.plan_entry(dir_cluster, nlfn + 1, &freed, &reusable, &taken)?;
 
         // Everything is decided; only device errors can stop us from here on.
+        // A file being replaced goes first (its clusters may be reused), then
+        // the data goes into clusters nothing points at yet, and only then the
+        // FAT chain and the directory entry: an upload cut short leaves no
+        // half-written file behind.
         if let Some(old) = &old {
             self.remove_entry(old)?;
+            self.update_fsinfo()?;
+            self.cache.flush()?;
         }
-        self.link_chain(&clusters)?;
-        self.commit_entry(plan, &short, nlfn, name, 0x20, clusters[0], data.len() as u32)?;
-        // Data.
         let mut off = 0usize;
         for &c in &clusters {
+            if self.cancelled() {
+                self.cache.flush()?;
+                return Err(Error::Cancelled(match &old {
+                    Some(_) => format!("upload cancelled; the previous {name} had already been removed"),
+                    None => "upload cancelled; the card is as it was".to_string(),
+                }));
+            }
             let base = self.cluster_sector(c);
             for k in 0..self.spc {
                 if off >= data.len() {
@@ -630,6 +650,8 @@ impl<D: BlockDevice> Fat32<D> {
                 progress(off as u64, data.len() as u64);
             }
         }
+        self.link_chain(&clusters)?;
+        self.commit_entry(plan, &short, nlfn, name, 0x20, clusters[0], data.len() as u32)?;
         self.update_fsinfo()?;
         self.cache.flush()?;
         // The FAT must now hold exactly the chain we planned.
@@ -1075,6 +1097,63 @@ mod tests {
         let (scanned, _, _) = fs.df(true).unwrap();
         assert_eq!(counted, scanned, "FSInfo free count");
         chain
+    }
+
+    /// Write `name` and cancel it once `after` bytes have been written.
+    fn put_cancelled(disk: &MemDisk, name: &str, clusters: usize, after: u64) -> Error {
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        fs.cancel = Some(flag.clone());
+        let d = data(clusters, 3);
+        let r = fs.write_file_with(name, &d, Allocation::PreferContiguous, |done, _| {
+            if done >= after {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        fs.close().unwrap();
+        r.unwrap_err()
+    }
+
+    #[test]
+    fn cancelled_upload_leaves_the_card_as_it_was() {
+        let disk = blank();
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        let a = put(&mut fs, "A.BIN", 5, Allocation::PreferContiguous).unwrap();
+        fs.close().unwrap();
+        let first_data = (RESERVED + 2 * SPF) as usize * SECTOR;
+        let meta = |d: &MemDisk| {
+            let img = d.0.borrow();
+            let mut v = img[..first_data].to_vec();
+            v.extend_from_slice(&img[first_data..first_data + BPC]); // root directory
+            v
+        };
+        let before = meta(&disk);
+        let e = put_cancelled(&disk, "NEW.BIN", 40, 10 * BPC as u64);
+        assert!(matches!(e, Error::Cancelled(_)), "{e}");
+        assert!(before == meta(&disk), "FAT, FSInfo or root directory changed");
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        assert!(!matches!(fs.lookup("NEW.BIN"), Ok(Some(_))));
+        verify(&disk, "A.BIN", &a);
+    }
+
+    #[test]
+    fn cancelled_replacement_removes_the_old_file_cleanly() {
+        let disk = blank();
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        put(&mut fs, "A.BIN", 5, Allocation::PreferContiguous).unwrap();
+        let b = put(&mut fs, "B.BIN", 3, Allocation::PreferContiguous).unwrap();
+        fs.close().unwrap();
+        let e = put_cancelled(&disk, "A.BIN", 30, 4 * BPC as u64);
+        assert!(e.to_string().contains("already been removed"), "{e}");
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        assert!(!matches!(fs.lookup("A.BIN"), Ok(Some(_))));
+        drop(fs);
+        verify(&disk, "B.BIN", &b);
+        // And the card takes the file afterwards.
+        let mut fs = Fat32::open(disk.clone()).unwrap();
+        let a = put(&mut fs, "A.BIN", 30, Allocation::PreferContiguous).unwrap();
+        fs.close().unwrap();
+        verify(&disk, "A.BIN", &a);
     }
 
     fn is_run(chain: &[u32]) -> bool {

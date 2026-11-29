@@ -88,6 +88,9 @@ to mount them, so for those, or for any file with `--contiguous`, the upload
 fails instead. `--fragmented` restores the old first-free-cluster order. The
 clusters and directory slot are chosen before anything is written, so a failed
 upload leaves the card (including a file it would have replaced) unchanged.
+The data is written before the FAT chain and directory entry, so an upload
+that is cancelled (Studio's Cancel button) or cut off leaves no half-written
+file; a file it was replacing has been removed by then.
 `clusters FILE` reports whether a file is contiguous. Library users pick the
 same policies with `Fat32::write_file_with` and `fat32::Allocation`.
 

@@ -176,17 +176,25 @@ pub struct Backend {
     pub tx: Sender<Cmd>,
     pub rx: Receiver<Event>,
     handle: Option<JoinHandle<()>>,
+    /// Set to stop the SD transfer in progress at its next cluster.
+    pub sd_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Backend {
     pub fn start(ctx: egui::Context) -> Self {
         let (tx, cmd_rx) = std::sync::mpsc::channel();
         let (ev_tx, rx) = std::sync::mpsc::channel();
+        let sd_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = sd_cancel.clone();
         let handle = std::thread::Builder::new()
             .name("mega65-worker".into())
-            .spawn(move || Worker::new(cmd_rx, ev_tx, ctx).run())
+            .spawn(move || {
+                let mut w = Worker::new(cmd_rx, ev_tx, ctx);
+                w.sd_cancel = flag;
+                w.run()
+            })
             .expect("spawn worker");
-        Self { tx, rx, handle: Some(handle) }
+        Self { tx, rx, handle: Some(handle), sd_cancel }
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -227,6 +235,7 @@ struct Worker {
     vf011: Option<mega65::vf011::VirtualF011>,
     /// The SD helper running over Ethernet, between SD operations.
     eth_sd: Option<mega65::ethernet::EthSd>,
+    sd_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Keys `HoldKeys` has down, and when they were last changed.
     held_keys: Vec<u8>,
     keys_changed: Instant,
@@ -257,6 +266,7 @@ impl Worker {
             search: None,
             vf011: None,
             eth_sd: None,
+            sd_cancel: Default::default(),
             held_keys: Vec::new(),
             keys_changed: Instant::now(),
         }
@@ -666,6 +676,7 @@ impl Worker {
                         m.mon.capture_vf011 = false;
                     }
                 }
+                self.sd_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
                 let r = if eth { self.sd_eth(&op, eth_light) } else { self.sd(&op, direct, force) };
                 if serving {
                     if let Some(m) = self.mach.as_mut() {
@@ -685,6 +696,10 @@ impl Worker {
                             self.log(format!("SD: {}", res.message));
                         }
                         self.emit(Event::SdDone(Ok(res.message)));
+                    }
+                    Err(mega65::Error::Cancelled(m)) => {
+                        self.log(format!("SD: {m}"));
+                        self.emit(Event::SdDone(Ok(m)));
                     }
                     Err(e) => {
                         self.log(format!("SD: {e}"));
@@ -770,6 +785,7 @@ impl Worker {
             let _ = tx.send(Event::SdProgress(Some((done, total))));
             ctx.request_repaint();
         };
+        let cancel = self.sd_cancel.clone();
         let m = self.mach()?;
         if let SdOp::Mount { path } = op {
             return mount_image(m, path);
@@ -780,6 +796,7 @@ impl Worker {
             }
             let dev = DirectSd::new(&mut m.mon);
             let mut fs = Fat32::open(dev)?;
+            fs.cancel = Some(cancel.clone());
             let r = sd_op(&mut fs, op, &mut progress);
             fs.close()?;
             return r;
@@ -802,6 +819,7 @@ impl Worker {
             _ => {}
         }
         let mut fs = Fat32::open(dev)?;
+        fs.cancel = Some(cancel.clone());
         let r = sd_op(&mut fs, op, &mut progress);
         fs.close()?;
         r
@@ -853,6 +871,7 @@ impl Worker {
         };
         let t0 = std::time::Instant::now();
         let mut fs = Fat32::open(dev)?;
+        fs.cancel = Some(self.sd_cancel.clone());
         let r = sd_op(&mut fs, op, &mut progress);
         let c = fs.close();
         let dev = fs.cache.dev;
@@ -860,7 +879,7 @@ impl Worker {
         if matches!(op, SdOp::Put { .. } | SdOp::Get { .. }) {
             self.log(format!("SD over Ethernet: {:.1} s, {} resends, round trip {:.1} ms", t0.elapsed().as_secs_f64(), st.retransmits, st.srtt_ms));
         }
-        if r.is_ok() && c.is_ok() {
+        if (r.is_ok() || matches!(r, Err(mega65::Error::Cancelled(_)))) && c.is_ok() {
             self.eth_sd = Some(dev);
         }
         c?;

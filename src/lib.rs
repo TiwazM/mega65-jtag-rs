@@ -47,6 +47,9 @@ pub enum Error {
     Protocol(String),
     #[error("{0}")]
     Other(String),
+    /// The user stopped the operation; the text says what state it left.
+    #[error("{0}")]
+    Cancelled(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

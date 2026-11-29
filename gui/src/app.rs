@@ -1900,6 +1900,16 @@ impl StudioApp {
             if let Some((done, total)) = self.sd.progress {
                 let f = if total > 0 { done as f32 / total as f32 } else { 0.0 };
                 ui.add(egui::ProgressBar::new(f).desired_width(260.0).text(format!("{} / {}", fmt_size(done), fmt_size(total))));
+                if self.sd.busy {
+                    let cancelling = self.backend.sd_cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    if ui
+                        .add_enabled(!cancelling, egui::Button::new(if cancelling { "Cancelling…" } else { "Cancel" }))
+                        .on_hover_text("stop after the piece being sent; a cancelled upload leaves no half-written file (a file it was replacing is already gone)")
+                        .clicked()
+                    {
+                        self.backend.sd_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
             } else if self.sd.busy {
                 ui.spinner();
                 ui.label(RichText::new("talking to the card…").weak());
