@@ -80,7 +80,8 @@ pub enum Cmd {
     /// `eth` uses the MEGA65's Ethernet port instead (mega65-tools'
     /// remotesd_eth helper, kept running until `SdOp::Quit`); it needs no
     /// serial connection.
-    Sd { op: SdOp, direct: bool, force: bool, eth: bool },
+    /// `eth_light` starts the light-check helper variant.
+    Sd { op: SdOp, direct: bool, force: bool, eth: bool, eth_light: bool },
     /// Read the Hypervisor's DOS state and the F011 disk-image registers.
     Hyppo,
     /// Fill `[start, end)` with a byte.
@@ -653,7 +654,7 @@ impl Worker {
                 self.interval = interval;
                 self.live_screen = screen;
             }
-            Cmd::Sd { op, direct, force, eth } => {
+            Cmd::Sd { op, direct, force, eth, eth_light } => {
                 // The profiler would fight the transfer for the link; pause it.
                 let was = self.prof_on;
                 self.prof_on = false;
@@ -665,7 +666,7 @@ impl Worker {
                         m.mon.capture_vf011 = false;
                     }
                 }
-                let r = if eth { self.sd_eth(&op) } else { self.sd(&op, direct, force) };
+                let r = if eth { self.sd_eth(&op, eth_light) } else { self.sd(&op, direct, force) };
                 if serving {
                     if let Some(m) = self.mach.as_mut() {
                         m.mon.capture_vf011 = true;
@@ -809,7 +810,7 @@ impl Worker {
     /// Run one SD operation over Ethernet. The first one finds the MEGA65
     /// (which must be in remote-control mode) and starts the helper, which
     /// resets it; the helper then stays running until `SdOp::Quit`.
-    fn sd_eth(&mut self, op: &SdOp) -> mega65::Result<SdResult> {
+    fn sd_eth(&mut self, op: &SdOp, light: bool) -> mega65::Result<SdResult> {
         use mega65::ethernet::{discover, EthOptions, EthSd};
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -842,7 +843,9 @@ impl Worker {
                 self.log("SD over Ethernet: looking for the MEGA65 (SHIFT+\u{a3} turns on remote control; the power light blinks)");
                 let peer = discover(Duration::from_secs(5), None)?;
                 self.log(format!("SD over Ethernet: found {peer}, starting the helper (the MEGA65 resets)"));
-                let d = EthSd::start(&EthOptions::for_peer(peer))?;
+                let mut o = EthOptions::for_peer(peer);
+                o.light_check = light;
+                let d = EthSd::start(&o)?;
                 let st = d.stats();
                 self.log(format!("SD over Ethernet: connected, model ${:02X}, {} requests in flight", st.model, st.window));
                 d

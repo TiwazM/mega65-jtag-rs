@@ -75,7 +75,10 @@ fe80::…%en0` skips it). Starting resets the MEGA65 and loads mega65-tools'
 command starts at once, otherwise it is stopped (and the MEGA65 resets) at
 the end. `ETHLOAD.M65` must be in the card's root, as for mega65_ftp. Several
 requests are kept in flight at once (`--eth-window N`; 28 on R3-R6, where
-mega65_ftp uses 3 on the R5/R6). Measured over Wi-Fi to an R6: downloads ~680
+mega65_ftp uses 3 on the R5/R6). `--eth-light-check` (experimental) starts
+a variant of the helper that, after each 64 KB write batch, reads back only the
+first and last sector instead of all of them; its source and patch are in
+`third_party/remotesd_eth_light/`. Measured over Wi-Fi to an R6: downloads ~680
 KB/s with mega65_ftp, against ~120 KB/s over the serial helper.
 
 `put` stores each file in one unbroken run of clusters when the card has one
@@ -235,7 +238,8 @@ builds the same on macOS, Windows and Linux):
   `m65rs sd put`, with the choice shown as three radio buttons, and report
   whether the file landed in one piece; fast mode runs the mega65-tools helper
   on the MEGA65 and Leave SD mode returns it to BASIC, network mode does the
-  same over the MEGA65's Ethernet port (no USB cable needed), gentle mode drives the SD
+  same over the MEGA65's Ethernet port (no USB cable needed; a checkbox picks
+  the light-check helper), gentle mode drives the SD
   registers directly, slowly, pausing the CPU only during each transfer), a
   Drives tab (the Hypervisor's mounted disk images, named when the SD card
   tab has listed the root, its DOS status, and a virtual drive that serves a

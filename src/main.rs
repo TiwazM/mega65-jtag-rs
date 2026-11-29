@@ -424,6 +424,10 @@ struct SdArgs {
     /// Ethernet requests in flight at once (default: 28 on R3-R6, 3 otherwise).
     #[arg(long, global = true, value_name = "N")]
     eth_window: Option<usize>,
+    /// Experimental: start the helper variant that reads back only the first
+    /// and last sector of each 64 KB write batch (faster uploads, lighter check).
+    #[arg(long, global = true)]
+    eth_light_check: bool,
     #[command(subcommand)]
     cmd: SdCmd,
 }
@@ -1266,7 +1270,11 @@ fn sd_eth(args: &SdArgs) -> anyhow::Result<()> {
             };
             let mut o = EthOptions::for_peer(peer);
             o.window = args.eth_window;
-            eprintln!("found {peer}; starting the SD helper (this resets the MEGA65)");
+            o.light_check = args.eth_light_check;
+            eprintln!(
+                "found {peer}; starting the SD helper{} (this resets the MEGA65)",
+                if o.light_check { " with the light write check" } else { "" }
+            );
             (EthSd::start(&o)?, peer)
         }
     };

@@ -59,6 +59,8 @@ struct Settings {
     sd_force: bool,
     /// SD tab: go through the MEGA65's Ethernet port (overrides sd_direct).
     sd_eth: bool,
+    /// SD tab, network mode: the helper variant with the lighter write check.
+    sd_eth_light: bool,
     sd_layout: SdLayout,
     /// Directory shown on the card.
     sd_path: String,
@@ -153,6 +155,7 @@ impl Default for Settings {
             sd_direct: false,
             sd_force: false,
             sd_eth: false,
+            sd_eth_light: false,
             sd_layout: SdLayout::Auto,
             sd_path: "/".into(),
             vf011_path: String::new(),
@@ -1788,7 +1791,7 @@ impl StudioApp {
             // Mount stops the helper to get back to BASIC 65.
             self.sd.helper_up = !matches!(op, SdOp::Quit | SdOp::Mount { .. });
         }
-        self.backend.send(Cmd::Sd { op, direct: self.s.sd_direct && !self.s.sd_eth, force: self.s.sd_force, eth: self.s.sd_eth });
+        self.backend.send(Cmd::Sd { op, direct: self.s.sd_direct && !self.s.sd_eth, force: self.s.sd_force, eth: self.s.sd_eth, eth_light: self.s.sd_eth_light });
     }
 
     fn sd_upload(&mut self, local: PathBuf) {
@@ -1813,6 +1816,9 @@ impl StudioApp {
             if ui.radio(!eth && direct, "gentle (direct, slow)").on_hover_text("drives the SD controller through the monitor; nothing in memory changes, but the CPU is paused during each transfer and it is many times slower").clicked() {
                 self.s.sd_eth = false;
                 self.s.sd_direct = true;
+            }
+            if self.s.sd_eth {
+                ui.checkbox(&mut self.s.sd_eth_light, "lighter write check (faster uploads)").on_hover_text("experimental: the helper reads back only the first and last sector of each 64 KB it writes, instead of all of them; about a third faster uploads. Takes effect the next time the helper starts (after Leave SD mode)");
             }
             if !self.s.sd_direct && !self.s.sd_eth {
                 ui.checkbox(&mut self.s.sd_force, "replace the program in memory").on_hover_text("the helper is a C64 program at $0801; without this the transfer refuses to start while a program is loaded");

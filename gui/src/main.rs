@@ -175,7 +175,7 @@ fn selftest_sd(device: String, file: Option<String>, direct: bool) {
     if !eth {
         b.send(Cmd::Connect { device, baud: 2_000_000 });
     }
-    let sd = |op: SdOp| Cmd::Sd { op, direct, force: true, eth };
+    let sd = |op: SdOp| Cmd::Sd { op, direct, force: true, eth, eth_light: false };
     let mut script = vec![sd(SdOp::List { path: "/".into() })];
     let back = std::env::temp_dir().join(format!("m65-studio-sd-selftest-{}", std::process::id()));
     if let Some(f) = &file {
@@ -400,7 +400,7 @@ fn selftest_mount(device: String, path: String) {
     let b = Backend::start(egui::Context::default());
     b.send(Cmd::SetLive { enabled: false, interval: Duration::from_millis(500), screen: false });
     b.send(Cmd::Connect { device, baud: 2_000_000 });
-    let sd = |op: SdOp| Cmd::Sd { op, direct: false, force: true, eth: false };
+    let sd = |op: SdOp| Cmd::Sd { op, direct: false, force: true, eth: false, eth_light: false };
     b.send(sd(SdOp::List { path: "/".into() }));
     b.send(sd(SdOp::Mount { path }));
     b.send(sd(SdOp::List { path: "/".into() }));

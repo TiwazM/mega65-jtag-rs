@@ -43,6 +43,10 @@ pub const LOCAL_PORT: u16 = 4511;
 
 /// The `remotesd_eth` helper (GPL-3, mega65-tools `src/utilities/remotesd_eth.c`) as a C64 PRG.
 pub const REMOTESD_ETH_PRG: &[u8] = include_bytes!("../assets/remotesd_eth.prg");
+/// The same helper with a lighter write check: after each write batch it reads
+/// back only the first and last sector instead of all of them. Source and
+/// patch in `third_party/remotesd_eth_light/`.
+pub const REMOTESD_ETH_LIGHT_PRG: &[u8] = include_bytes!("../assets/remotesd_eth_light.prg");
 /// Ethlets from mega65-tools `src/tools/etherload/*.a65`, assembled.
 const ETHLET_DMA_LOAD: &[u8] = include_bytes!("../assets/ethlet_dma_load.bin");
 const ETHLET_ECHO: &[u8] = include_bytes!("../assets/ethlet_echo.bin");
@@ -353,12 +357,14 @@ pub struct EthOptions {
     pub window: Option<usize>,
     /// Local UDP port; `None` = [`LOCAL_PORT`], falling back to any free port.
     pub local_port: Option<u16>,
+    /// Use [`REMOTESD_ETH_LIGHT_PRG`] instead of the official helper.
+    pub light_check: bool,
 }
 
 impl EthOptions {
     pub fn for_peer(peer: SocketAddrV6) -> Self {
         let trigger = SocketAddrV6::new("ff02::1".parse().unwrap(), PORT, 0, peer.scope_id());
-        Self { peer: SocketAddr::V6(peer), trigger: SocketAddr::V6(trigger), window: None, local_port: None }
+        Self { peer: SocketAddr::V6(peer), trigger: SocketAddr::V6(trigger), window: None, local_port: None, light_check: false }
     }
 }
 
@@ -434,7 +440,8 @@ impl EthSd {
 
         // Upload the helper to $0801 in 1 KB packets.
         link.idle_timeout = Duration::from_secs(4);
-        let body = &REMOTESD_ETH_PRG[2..];
+        let prg = if opts.light_check { REMOTESD_ETH_LIGHT_PRG } else { REMOTESD_ETH_PRG };
+        let body = &prg[2..];
         let mut pkts = Vec::new();
         for (i, chunk) in body.chunks(1024).enumerate() {
             let addr = 0x0801u32 + (i * 1024) as u32;
@@ -875,7 +882,7 @@ mod tests {
     }
 
     fn opts(addr: SocketAddr) -> EthOptions {
-        EthOptions { peer: addr, trigger: addr, window: None, local_port: Some(0) }
+        EthOptions { peer: addr, trigger: addr, window: None, local_port: Some(0), light_check: false }
     }
 
     fn pattern(s: u32) -> Vec<u8> {

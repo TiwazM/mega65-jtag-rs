@@ -1,0 +1,54 @@
+--- remotesd_eth.orig.c	2026-11-29 16:03:53
++++ remotesd_eth.c	2026-11-29 16:04:05
+@@ -291,7 +291,7 @@
+   // clear color ram
+   lfill(0xff80000, 5, 1000);
+ 
+-  print(1, 0, "mega65 ethernet file transfer helper.");
++  print(1, 0, "ethernet file helper (m65rs light check)");
+ 
+   print_mac_address();
+   print_core_commit();
+@@ -741,29 +741,26 @@
+     return;
+   }
+ 
+-  // verify complete batch written against cache
+-  verify_sector_number = sector_number_write;
+-  verify_cache_position = 0x40000ul;
+-  wait_for_sd_ready();
+-  // read first sector to verify
+-  *(uint32_t *)0xD681 = verify_sector_number;
+-  POKE(0xD680, 0x02);
+-  for (i = 0; i < slots_written; ++i) {
++  // m65rs variant: read back only the first and the last sector of the batch
++  // (the official helper reads back and compares every sector, which takes
++  // about as long as writing them).
++  for (i = 0; i < 2; ++i) {
++    verify_cache_position = i ? (uint32_t)(slots_written - 1) : 0;
++    if (i && verify_cache_position == 0) {
++      break;
++    }
++    verify_sector_number = sector_number_write + verify_cache_position;
++    verify_cache_position = 0x40000ul + (verify_cache_position << 9);
+     wait_for_sd_ready();
++    *(uint32_t *)0xD681 = verify_sector_number;
++    POKE(0xD680, 0x02);
++    wait_for_sd_ready();
+     lcopy(0xffd6e00UL, 0xC200, 512);
+-    // we saved the sector data to sector_buf, now already trigger read of the next sector
+-    // so it can happen in the background while we verify the last one
+-    if (i != slots_written - 1) {
+-      ++verify_sector_number;
+-      *(uint32_t *)0xD681 = verify_sector_number;
+-      POKE(0xD680, 0x02);
+-    }
+     lcopy(verify_cache_position, 0xC000UL, 512);
+     if (cmp_c000_c200()) {
+       sprintf(msg, "verify batch failed at block %05lx", verify_cache_position);
+       stop_fatal(msg);
+     }
+-    verify_cache_position += 512;
+   }
+ }
+ 
