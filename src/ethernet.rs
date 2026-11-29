@@ -177,6 +177,8 @@ struct Link {
     srtt: Option<f64>,
     rttvar: f64,
     retransmits: u64,
+    /// The last send that failed (see `send_raw`).
+    send_error: Option<String>,
     /// Give up after this long without any matching reply.
     idle_timeout: Duration,
     buf: Vec<u8>,
@@ -192,7 +194,7 @@ struct Pending {
 
 impl Link {
     fn new(sock: UdpSocket, peer: SocketAddr) -> Self {
-        Self { sock, peer, seq: 0, srtt: None, rttvar: 0.0, retransmits: 0, idle_timeout: Duration::from_secs(4), buf: vec![0; 2048] }
+        Self { sock, peer, seq: 0, srtt: None, rttvar: 0.0, retransmits: 0, send_error: None, idle_timeout: Duration::from_secs(4), buf: vec![0; 2048] }
     }
 
     /// Retransmission timeout, TCP style, never below 40 ms (mega65_ftp uses 50).
@@ -217,11 +219,25 @@ impl Link {
         }
     }
 
-    fn send_raw(&self, pkt: &[u8], to: SocketAddr) -> Result<()> {
+    /// Send a packet. "No route to host" and the like count as a lost packet:
+    /// they happen while the MEGA65 resets and stops answering neighbour
+    /// discovery, and the resend timer deals with them. The last such error is
+    /// kept for the timeout message.
+    fn send_raw(&mut self, pkt: &[u8], to: SocketAddr) -> Result<()> {
+        use std::io::ErrorKind as K;
         loop {
             match self.sock.send_to(pkt, to) {
                 Ok(_) => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_micros(200)),
+                Err(e) if e.kind() == K::WouldBlock => std::thread::sleep(Duration::from_micros(200)),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        K::HostUnreachable | K::NetworkUnreachable | K::ConnectionRefused | K::AddrNotAvailable | K::NetworkDown
+                    ) =>
+                {
+                    self.send_error = Some(e.to_string());
+                    return Ok(());
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -310,7 +326,11 @@ impl Link {
             }
             let now = Instant::now();
             if now.duration_since(last_progress) > self.idle_timeout {
-                return Err(Error::Timeout(format!("{what} (no reply from the MEGA65 for {:?})", self.idle_timeout)));
+                let why = match &self.send_error {
+                    Some(e) => format!("; sending failed: {e}. On a Mac, check that MEGA65 Studio or Terminal is allowed under System Settings > Privacy & Security > Local Network"),
+                    None => String::new(),
+                };
+                return Err(Error::Timeout(format!("{what} (no reply from the MEGA65 for {:?}{why})", self.idle_timeout)));
             }
             let rto = self.rto();
             for r in reqs[..next].iter_mut().filter(|r| !r.done) {

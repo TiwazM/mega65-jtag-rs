@@ -1806,6 +1806,7 @@ impl StudioApp {
         ui.horizontal_wrapped(|ui| {
             ui.label("Transfer:");
             let (eth, direct) = (self.s.sd_eth, self.s.sd_direct);
+            let before = (eth, direct);
             if ui.radio(!eth && !direct, "fast (helper program)").on_hover_text("runs mega65-tools' remotesd helper on the MEGA65 over the USB cable; about 160 KB/s").clicked() {
                 self.s.sd_eth = false;
                 self.s.sd_direct = false;
@@ -1819,6 +1820,11 @@ impl StudioApp {
             }
             if self.s.sd_eth {
                 ui.checkbox(&mut self.s.sd_eth_light, "lighter write check (faster uploads)").on_hover_text("experimental: the helper reads back only the first and last sector of each 64 KB it writes, instead of all of them; about a third faster uploads. Takes effect the next time the helper starts (after Leave SD mode)");
+            }
+            if (self.s.sd_eth, self.s.sd_direct) != before {
+                // A listing from the other mode would look usable but isn't.
+                self.sd.listed = None;
+                self.sd.result = None;
             }
             if !self.s.sd_direct && !self.s.sd_eth {
                 ui.checkbox(&mut self.s.sd_force, "replace the program in memory").on_hover_text("the helper is a C64 program at $0801; without this the transfer refuses to start while a program is loaded");
@@ -1880,7 +1886,13 @@ impl StudioApp {
             }
         });
         if !self.connected && !self.s.sd_eth {
-            ui.label(RichText::new("connect to a MEGA65 first, or choose network").weak());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Fast and gentle mode go through the USB cable, and Studio isn't connected to it.").color(Color32::from_rgb(230, 180, 80)));
+                if ui.add_enabled(!self.s.device.is_empty() && !self.busy, egui::Button::new("Connect")).clicked() {
+                    self.backend.send(Cmd::Connect { device: self.s.device.clone(), baud: self.s.baud });
+                }
+                ui.label(RichText::new("or choose network").weak());
+            });
         }
         let red = Color32::from_rgb(230, 90, 90);
         let green = Color32::from_rgb(90, 190, 90);
