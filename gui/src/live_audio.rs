@@ -32,6 +32,15 @@ pub struct LiveAudio {
 
 pub use mega65::live_audio::find_input;
 
+impl Drop for LiveAudio {
+    /// cpal 0.15 on macOS never frees a dropped stream (its disconnect
+    /// listener keeps it alive), so stop both explicitly.
+    fn drop(&mut self) {
+        let _ = self._input.pause();
+        let _ = self._output.pause();
+    }
+}
+
 impl LiveAudio {
     /// Start playing the input whose name contains `hint` (the video device's
     /// name usually matches its sound input), at `volume` (0..1).

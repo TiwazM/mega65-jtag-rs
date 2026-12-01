@@ -193,6 +193,8 @@ struct Status {
 /// A recording in progress. Dropping it stops and finishes the file.
 pub struct AudioRecorder {
     stream: Option<cpal::Stream>,
+    /// Tells the writer the recording is over.
+    end: Option<mpsc::Sender<Option<Vec<[f32; 2]>>>>,
     writer: Option<JoinHandle<anyhow::Result<u64>>>,
     status: Arc<Status>,
     pub path: PathBuf,
@@ -217,14 +219,17 @@ impl AudioRecorder {
             error: Mutex::new(None),
             first_at: Mutex::new(None),
         });
-        let (tx, rx) = mpsc::channel::<Vec<[f32; 2]>>();
+        let (tx, rx) = mpsc::channel::<Option<Vec<[f32; 2]>>>();
+        let end = tx.clone();
         let st = status.clone();
         let max_frames = opts.max_seconds.map(|s| (s * rate as f64).round() as u64);
         let mut threshold = opts.wait_for_sound;
         let writer = std::thread::Builder::new().name("wav-writer".into()).spawn(move || -> anyhow::Result<u64> {
             let mut last_header = Instant::now();
             let mut peak = 0f32;
-            for mut chunk in rx {
+            // `None` marks the end (the stream's own sender may never be
+            // dropped, see `stop_inner`).
+            for mut chunk in rx.iter().map_while(|c| c) {
                 if let Some(t) = threshold {
                     match chunk.iter().position(|f| f[0].abs() >= t || f[1].abs() >= t) {
                         Some(i) => {
@@ -268,7 +273,7 @@ impl AudioRecorder {
             f => Err(anyhow::anyhow!("unsupported input sample format {f}")),
         }?;
         stream.play()?;
-        Ok(Self { stream: Some(stream), writer: Some(writer), status, path, device, rate })
+        Ok(Self { stream: Some(stream), end: Some(end), writer: Some(writer), status, path, device, rate })
     }
 
     /// Seconds written so far.
@@ -308,8 +313,15 @@ impl AudioRecorder {
     }
 
     fn stop_inner(&mut self) -> anyhow::Result<RecordSummary> {
-        // Dropping the stream drops the sender, which ends the writer's loop.
-        self.stream = None;
+        // cpal 0.15 on macOS never frees a dropped stream (its disconnect
+        // listener holds a reference to it), so the callback would keep
+        // running: pause it, then tell the writer to finish.
+        if let Some(s) = self.stream.take() {
+            let _ = s.pause();
+        }
+        if let Some(e) = self.end.take() {
+            let _ = e.send(None);
+        }
         let frames = match self.writer.take() {
             Some(w) => w.join().map_err(|_| anyhow::anyhow!("WAV writer panicked"))??,
             None => self.status.frames.load(Ordering::Relaxed),
@@ -335,7 +347,7 @@ impl Drop for AudioRecorder {
     }
 }
 
-fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: mpsc::Sender<Vec<[f32; 2]>>, st: Arc<Status>) -> anyhow::Result<cpal::Stream>
+fn build<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, tx: mpsc::Sender<Option<Vec<[f32; 2]>>>, st: Arc<Status>) -> anyhow::Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -362,7 +374,7 @@ where
             }
             let old = f32::from_bits(st.level.load(Ordering::Relaxed));
             st.level.store(peak.max(old * 0.9).to_bits(), Ordering::Relaxed);
-            let _ = tx.send(v); // fails only once the writer has stopped
+            let _ = tx.send(Some(v)); // fails only once the writer has stopped
         },
         move |e| {
             if let Ok(mut s) = err_st.error.lock() {
