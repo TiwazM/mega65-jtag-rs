@@ -342,6 +342,9 @@ enum LiveCmd {
         /// Picture only.
         #[arg(long)]
         no_sound: bool,
+        /// Squeeze the picture to 4:3 (a MEGA65 set to 4:3 that the card stretches to 16:9).
+        #[arg(long = "4-3")]
+        four_three: bool,
         /// Move the sound this many milliseconds later (negative: earlier).
         #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
         av_offset: f64,
@@ -624,11 +627,11 @@ fn main() -> anyhow::Result<()> {
             println!("wrote {output}: {:.2} s, {} frames at {} Hz, peak {:.4}{}", s.seconds(), s.frames, s.rate, s.peak, if s.peak == 0.0 { " (SILENT)" } else { "" });
             Ok(())
         }
-        Cmd::Live(LiveCmd::Movie { output, seconds, device, no_sound, av_offset, ffmpeg }) => {
+        Cmd::Live(LiveCmd::Movie { output, seconds, device, no_sound, four_three, av_offset, ffmpeg }) => {
             use mega65::live_movie::{MovieOptions, MovieRecorder};
             let d = mega65::live::pick(device.as_deref())?;
             let s = mega65::live::LiveStream::start(d, || {});
-            let opts = MovieOptions { ffmpeg: ffmpeg.as_ref().map(Into::into), sound: !*no_sound, av_offset_ms: *av_offset, max_seconds: Some(*seconds), ..Default::default() };
+            let opts = MovieOptions { ffmpeg: ffmpeg.as_ref().map(Into::into), sound: !*no_sound, av_offset_ms: *av_offset, max_seconds: Some(*seconds), aspect: four_three.then_some(4.0 / 3.0), ..Default::default() };
             // Wait for the stream to open so the frame rate is known.
             let t = std::time::Instant::now();
             while s.frame_rate() == 0 && !s.finished() && t.elapsed() < std::time::Duration::from_secs(10) {

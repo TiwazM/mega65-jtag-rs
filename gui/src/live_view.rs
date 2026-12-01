@@ -22,6 +22,8 @@ pub struct LiveView {
     tex: Option<TextureHandle>,
     seen: Option<u64>,
     devices: Option<Result<Vec<LiveDevice>, String>>,
+    /// Record movies squeezed to 4:3 (follows the Screen tab's 4:3 box).
+    pub movie_4_3: bool,
     /// Last problem or note shown under the controls.
     pub note: Option<(String, bool)>,
 }
@@ -75,7 +77,7 @@ impl LiveView {
         let Some(s) = &self.stream else { return };
         let Some(p) = rfd::FileDialog::new().set_file_name("mega65-hdmi.mp4").add_filter("MP4 movie", &["mp4"]).save_file() else { return };
         self.movie_note = None;
-        match MovieRecorder::start(s, p, &MovieOptions::default()) {
+        match MovieRecorder::start(s, p, &MovieOptions { aspect: self.movie_4_3.then_some(4.0 / 3.0), ..Default::default() }) {
             Ok(m) => {
                 if let Some(e) = m.sound_problem() {
                     self.movie_note = Some((format!("recording without sound: {e}"), true));
@@ -295,7 +297,7 @@ impl LiveView {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         } else if ui
             .add_enabled(self.stream.is_some(), egui::Button::new("🎬 Record movie…"))
-            .on_hover_text("record picture and sound from the capture card as an MP4 movie (needs ffmpeg installed)")
+            .on_hover_text("record picture and sound from the capture card as an MP4 movie (needs ffmpeg installed); with 4:3 ticked the movie is squeezed to 4:3 like the picture here")
             .clicked()
         {
             self.start_movie();

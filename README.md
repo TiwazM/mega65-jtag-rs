@@ -51,7 +51,7 @@ Screen and input:
 | `screenshot [--png FILE] [--plain]` | text (with ANSI colours on a terminal) or pixel-accurate PNG of the VIC-IV text screen |
 | `type TEXT [-r] [--buffer]` | type via the virtual keyboard matrix (works in games); `--buffer` stuffs the KERNAL buffer instead. `~M` RETURN, `~C` RUN/STOP, `~D ~U ~L ~R` cursors, `~H` HOME, `~T` DEL, `~1 ~3 ~5 ~7` F-keys, `~z` pause |
 | `live list` / `live grab [-o FILE.png] [-d NAME]` | the real HDMI picture from a USB capture card (UVC, e.g. UGREEN 15390), no serial port needed; `list` marks likely capture cards with `*` |
-| `live movie [-o FILE.mp4] [-s SECONDS] [-d NAME] [--no-sound] [--av-offset MS]` | record picture and sound from the capture card as an MP4 (H.264 + AAC); needs [ffmpeg](https://ffmpeg.org) installed (found on the PATH, in Homebrew/winget folders, or `$M65_FFMPEG`); on macOS use `m65-studio --record-movie` (camera and microphone permission) |
+| `live movie [-o FILE.mp4] [-s SECONDS] [-d NAME] [--no-sound] [--4-3] [--av-offset MS]` | record picture and sound from the capture card as an MP4 (H.264 + AAC); needs [ffmpeg](https://ffmpeg.org) installed (found on the PATH, in Homebrew/winget folders, or `$M65_FFMPEG`); on macOS use `m65-studio --record-movie` (camera and microphone permission) |
 | `go64` / `pal` / `ntsc` | mode switches |
 | `scanlines [on\|off]` | show or switch the MEGA65's CRT scanline emulation ($D054 bit 5) until the next reset |
 | `hyppo` | Hypervisor DOS/process state |
@@ -213,7 +213,8 @@ builds the same on macOS, Windows and Linux):
   🔊 Sound plays the card's audio input on this computer with a volume
   slider and level meter, about 50 ms behind like the picture,
   🎬 Record movie… records picture and sound to an MP4 until ■ Stop movie
-  (needs ffmpeg installed; x264 or the system's hardware H.264 encoder),
+  (needs ffmpeg installed; x264 or the system's hardware H.264 encoder;
+  squeezed to 4:3 when 4:3 is ticked),
   as the card sends it, or squeezed to 4:3 with that box; it needs no serial connection
   and costs the MEGA65 nothing), JTAG screen capture (optionally on every poll, save as PNG; with
   ⌨ Send keys on, clicking the screen makes the PC keyboard the MEGA65's:
@@ -273,7 +274,7 @@ the camera permission is Studio's). `m65-studio --live-grab OUT.png [NAME]`
 saves one HDMI frame the same way (about 0.7 s), for scripts and agents whose
 shell has no camera permission of its own. `m65-studio --selftest-sound [NAME] [VOLUME]` plays the card's sound for
 eight seconds (silently by default) and prints its level.
-`m65-studio --record-movie OUT.mp4 SECONDS [--device NAME] [--no-sound] [--av-offset MS]`
+`m65-studio --record-movie OUT.mp4 SECONDS [--device NAME] [--no-sound] [--4-3] [--av-offset MS]`
 records a movie the same way the 🎬 button does. `m65-studio --selftest DEVICE` exercises that worker without a window, and
 `m65-studio --selftest-basic DEVICE FILE.bas` sends a BASIC file through it.
 

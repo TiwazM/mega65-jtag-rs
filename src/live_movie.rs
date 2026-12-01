@@ -150,11 +150,15 @@ pub struct MovieOptions {
     pub av_offset_ms: f64,
     /// Stop after this long.
     pub max_seconds: Option<f64>,
+    /// Scale the picture to this width:height ratio (e.g. 4/3 for a MEGA65
+    /// set to 4:3 that the card stretches to widescreen); `None` keeps the
+    /// card's picture as it is.
+    pub aspect: Option<f64>,
 }
 
 impl Default for MovieOptions {
     fn default() -> Self {
-        Self { ffmpeg: None, sound: true, sound_hint: String::new(), fps: None, av_offset_ms: 0.0, max_seconds: None }
+        Self { ffmpeg: None, sound: true, sound_hint: String::new(), fps: None, av_offset_ms: 0.0, max_seconds: None, aspect: None }
     }
 }
 
@@ -220,6 +224,7 @@ pub struct MovieFinisher {
     log: PathBuf,
     ffmpeg: PathBuf,
     av_offset: f64,
+    aspect: Option<f64>,
     sound_problem: Option<String>,
     stop: Arc<AtomicBool>,
     status: Arc<Status>,
@@ -259,7 +264,7 @@ impl MovieRecorder {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Status::default());
         let max_frames = opts.max_seconds.map(|s| (s * fps).round().max(1.0) as u64);
-        let job = Job { rx, stop: stop.clone(), status: status.clone(), ffmpeg: ffmpeg.clone(), encoder, fps, out: video_tmp.clone(), log: log.clone(), max_frames };
+        let job = Job { rx, stop: stop.clone(), status: status.clone(), ffmpeg: ffmpeg.clone(), encoder, fps, out: video_tmp.clone(), log: log.clone(), max_frames, aspect: opts.aspect };
         let worker = std::thread::Builder::new().name("movie-writer".into()).spawn(move || {
             let st = job.status.clone();
             if let Err(e) = job.run() {
@@ -276,6 +281,7 @@ impl MovieRecorder {
             log,
             ffmpeg,
             av_offset: opts.av_offset_ms / 1000.0,
+            aspect: opts.aspect,
             sound_problem,
             stop,
             status,
@@ -384,7 +390,8 @@ impl MovieFinisher {
         if frames == 0 {
             bail!("no picture arrived from the capture card");
         }
-        let (width, height) = *self.status.size.lock().unwrap();
+        let (w, h) = *self.status.size.lock().unwrap();
+        let (width, height) = (out_width(w, h, self.aspect), h & !1);
         let t0 = self.status.t0.lock().unwrap().expect("first frame time");
         let mut sound_problem = self.sound_problem.clone();
         let sound = match sound {
@@ -448,6 +455,7 @@ struct Job {
     out: PathBuf,
     log: PathBuf,
     max_frames: Option<u64>,
+    aspect: Option<f64>,
 }
 
 impl Job {
@@ -458,7 +466,7 @@ impl Job {
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &format!("{}", self.fps), "-i", "-"])
             // Even size for 4:2:0, and say which colour matrix the YUV uses so
             // players don't guess (HD-sized pictures are taken as BT.709).
-            .args(["-vf", &format!("scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,format={pix}")])
+            .args(["-vf", &format!("scale={}:{}:flags=lanczos:out_color_matrix=bt709:out_range=tv,format={pix}", out_width(w, h, self.aspect), h & !1)])
             .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
             .args(enc)
             .arg(&self.out)
@@ -536,6 +544,14 @@ impl Job {
             bail!("ffmpeg stopped: {}", self.log_tail());
         }
         Ok(())
+    }
+}
+
+/// Movie width for a `w`x`h` picture shown at `aspect` (even, for 4:2:0).
+fn out_width(w: u32, h: u32, aspect: Option<f64>) -> u32 {
+    match aspect {
+        Some(a) if a > 0.0 => ((h as f64 * a / 2.0).round() as u32 * 2).max(2),
+        _ => w & !1,
     }
 }
 
@@ -618,15 +634,17 @@ mod tests {
         drop(tx);
         let encoder = Encoder::detect(&ffmpeg).unwrap();
         let (stop, status) = (Arc::new(AtomicBool::new(false)), Arc::new(Status::default()));
-        let job = Job { rx, stop: stop.clone(), status: status.clone(), ffmpeg: ffmpeg.clone(), encoder, fps: 50.0, out: video_tmp.clone(), log: log.clone(), max_frames: None };
+        let job = Job { rx, stop: stop.clone(), status: status.clone(), ffmpeg: ffmpeg.clone(), encoder, fps: 50.0, out: video_tmp.clone(), log: log.clone(), max_frames: None, aspect: Some(4.0 / 3.0) };
         let worker = std::thread::spawn(move || job.run().unwrap());
         let sound = crate::live_audio::RecordSummary { path: sound_tmp.clone(), device: "test".into(), rate: 48000, frames: wav_frames, peak: 0.25 };
         let f = MovieFinisher {
-            path: path.clone(), encoder, fps: 50.0, video_tmp, sound_tmp, log, ffmpeg: ffmpeg.clone(), av_offset: 0.0, sound_problem: None, stop, status,
+            path: path.clone(), encoder, fps: 50.0, video_tmp, sound_tmp, log, ffmpeg: ffmpeg.clone(), av_offset: 0.0, aspect: Some(4.0 / 3.0), sound_problem: None, stop, status,
             worker: Some(worker), sound: Some(Ok(sound)), audio_start: Some(t0 + Duration::from_millis(100)),
         };
         let m = f.finish().unwrap();
         assert_eq!((m.frames, m.repeated, m.width, m.height), (50, 3, 64, 48));
+        assert_eq!(out_width(1360, 768, Some(4.0 / 3.0)), 1024);
+        assert_eq!(out_width(1361, 768, None), 1360);
         assert!((m.sound_shift - 0.1).abs() < 1e-6);
         assert!(m.bytes > 0);
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();

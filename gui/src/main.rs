@@ -520,7 +520,7 @@ fn record_audio(args: &[String]) {
 }
 
 /// `m65-studio --record-movie OUT.mp4 SECONDS [--device NAME] [--no-sound]
-/// [--av-offset MS]`: record picture and sound as an MP4, like the Screen
+/// [--4-3] [--av-offset MS]`: record picture and sound as an MP4, like the Screen
 /// tab's 🎬 button. On macOS run it from the app bundle (camera and
 /// microphone permission): `open -n -W --stdout F -a "MEGA65 Studio" --args
 /// --record-movie /path/x.mp4 5`.
@@ -536,6 +536,7 @@ fn record_movie(args: &[String]) {
         match a.as_str() {
             "--device" => device = it.next().cloned(),
             "--no-sound" => opts.sound = false,
+            "--4-3" => opts.aspect = Some(4.0 / 3.0),
             "--av-offset" => opts.av_offset_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             _ if pos == 0 => (out, pos) = (a.clone(), 1),
             _ => opts.max_seconds = a.parse().ok(),

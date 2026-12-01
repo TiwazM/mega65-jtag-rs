@@ -1028,6 +1028,7 @@ impl StudioApp {
                 .on_hover_text("the real HDMI picture through a USB capture card, at full speed; costs the MEGA65 nothing");
             ui.separator();
             if hdmi {
+                self.live_view.movie_4_3 = self.s.hdmi_4_3;
                 self.live_view.controls(ui, &ctx, &mut self.s.hdmi_device);
                 let mut sl = self.mega_scanlines.unwrap_or(false);
                 if ui
