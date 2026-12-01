@@ -324,6 +324,31 @@ enum LiveCmd {
         #[arg(long, value_name = "LEVEL")]
         wait: Option<f32>,
     },
+    /// Record picture and sound from the capture card as an MP4 movie
+    /// (H.264 + AAC). Needs ffmpeg installed. On macOS run it as
+    /// `m65-studio --record-movie` from the app bundle, which has the camera
+    /// and microphone permission.
+    Movie {
+        /// MP4 file to write.
+        #[arg(short, long, default_value = "mega65-hdmi.mp4")]
+        output: String,
+        /// Seconds to record.
+        #[arg(short, long, default_value_t = 10.0)]
+        seconds: f64,
+        /// Video input name (part of it is enough) or number; default: the
+        /// first that looks like a capture card.
+        #[arg(short, long)]
+        device: Option<String>,
+        /// Picture only.
+        #[arg(long)]
+        no_sound: bool,
+        /// Move the sound this many milliseconds later (negative: earlier).
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        av_offset: f64,
+        /// ffmpeg program to use (default: PATH, Homebrew or winget folders, $M65_FFMPEG).
+        #[arg(long)]
+        ffmpeg: Option<String>,
+    },
 }
 
 #[derive(Args)]
@@ -597,6 +622,35 @@ fn main() -> anyhow::Result<()> {
             }
             let s = r.stop()?;
             println!("wrote {output}: {:.2} s, {} frames at {} Hz, peak {:.4}{}", s.seconds(), s.frames, s.rate, s.peak, if s.peak == 0.0 { " (SILENT)" } else { "" });
+            Ok(())
+        }
+        Cmd::Live(LiveCmd::Movie { output, seconds, device, no_sound, av_offset, ffmpeg }) => {
+            use mega65::live_movie::{MovieOptions, MovieRecorder};
+            let d = mega65::live::pick(device.as_deref())?;
+            let s = mega65::live::LiveStream::start(d, || {});
+            let opts = MovieOptions { ffmpeg: ffmpeg.as_ref().map(Into::into), sound: !*no_sound, av_offset_ms: *av_offset, max_seconds: Some(*seconds), ..Default::default() };
+            // Wait for the stream to open so the frame rate is known.
+            let t = std::time::Instant::now();
+            while s.frame_rate() == 0 && !s.finished() && t.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if let Some(e) = s.error() {
+                bail!("{e}");
+            }
+            let r = MovieRecorder::start(&s, output, &opts)?;
+            eprintln!("recording {seconds} s to {output} ({}, {} fps{})", r.encoder.label(), r.fps, if r.has_sound() { ", with sound" } else { ", no sound" });
+            if let Some(p) = r.sound_problem() {
+                eprintln!("sound: {p}");
+            }
+            while !r.finished() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let m = r.stop()?;
+            println!(
+                "wrote {output}: {}x{} {:.2} s at {} fps, {} frames repeated, {:.1} MB, sound {} (shift {:+.0} ms, peak {:.3})",
+                m.width, m.height, m.seconds(), m.fps, m.repeated, m.bytes as f64 / 1e6,
+                m.sound.as_deref().unwrap_or("none"), m.sound_shift * 1000.0, m.peak
+            );
             Ok(())
         }
         Cmd::DisasmFile { file, addr, from } => {

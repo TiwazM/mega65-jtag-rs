@@ -186,6 +186,8 @@ struct Status {
     waiting: AtomicBool,
     done: AtomicBool,
     error: Mutex<Option<String>>,
+    /// Estimated time the first sample was captured.
+    first_at: Mutex<Option<Instant>>,
 }
 
 /// A recording in progress. Dropping it stops and finishes the file.
@@ -213,6 +215,7 @@ impl AudioRecorder {
             waiting: AtomicBool::new(opts.wait_for_sound.is_some()),
             done: AtomicBool::new(false),
             error: Mutex::new(None),
+            first_at: Mutex::new(None),
         });
         let (tx, rx) = mpsc::channel::<Vec<[f32; 2]>>();
         let st = status.clone();
@@ -288,6 +291,13 @@ impl AudioRecorder {
         f32::from_bits(self.status.level.load(Ordering::Relaxed))
     }
 
+    /// When the first sample was captured (estimated as the arrival of the
+    /// first block minus its length); `None` until sound arrives. Ignores
+    /// `wait_for_sound`, so only meaningful without it.
+    pub fn started_at(&self) -> Option<Instant> {
+        *self.status.first_at.lock().unwrap()
+    }
+
     pub fn error(&self) -> Option<String> {
         self.status.error.lock().ok().and_then(|e| e.clone())
     }
@@ -331,10 +341,17 @@ where
     f32: FromSample<T>,
 {
     let ch = (cfg.channels as usize).max(1);
+    let rate = cfg.sample_rate.0.max(1) as f64;
     let err_st = st.clone();
     Ok(dev.build_input_stream(
         cfg,
         move |data: &[T], _| {
+            if let Ok(mut first) = st.first_at.lock() {
+                if first.is_none() {
+                    let len = Duration::from_secs_f64((data.len() / ch) as f64 / rate);
+                    *first = Instant::now().checked_sub(len);
+                }
+            }
             let mut v = Vec::with_capacity(data.len() / ch);
             let mut peak = 0f32;
             for f in data.chunks(ch) {

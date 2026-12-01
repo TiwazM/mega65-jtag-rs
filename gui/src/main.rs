@@ -49,6 +49,10 @@ fn main() -> eframe::Result {
         record_audio(&args[2..]);
         return Ok(());
     }
+    if args.get(1).map(|a| a == "--record-movie").unwrap_or(false) {
+        record_movie(&args[2..]);
+        return Ok(());
+    }
     if args.get(1).map(|a| a == "--selftest-live").unwrap_or(false) {
         selftest_live(args.get(2).cloned(), args.get(3).cloned().unwrap_or_else(|| "hdmi-selftest.png".into()));
         return Ok(());
@@ -511,6 +515,65 @@ fn record_audio(args: &[String]) {
     }
     match r.stop() {
         Ok(s) => println!("{}: wrote {out}: {:.2} s, {} frames at {} Hz, peak {:.4}", if s.peak > 0.0 { "OK" } else { "SILENT" }, s.seconds(), s.frames, s.rate, s.peak),
+        Err(e) => println!("FAIL: {e:#}"),
+    }
+}
+
+/// `m65-studio --record-movie OUT.mp4 SECONDS [--device NAME] [--no-sound]
+/// [--av-offset MS]`: record picture and sound as an MP4, like the Screen
+/// tab's 🎬 button. On macOS run it from the app bundle (camera and
+/// microphone permission): `open -n -W --stdout F -a "MEGA65 Studio" --args
+/// --record-movie /path/x.mp4 5`.
+fn record_movie(args: &[String]) {
+    use mega65::live_movie::{MovieOptions, MovieRecorder};
+    use std::time::{Duration, Instant};
+    let mut out = "mega65-hdmi.mp4".to_string();
+    let mut device = None;
+    let mut opts = MovieOptions { max_seconds: Some(5.0), ..Default::default() };
+    let mut pos = 0;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--device" => device = it.next().cloned(),
+            "--no-sound" => opts.sound = false,
+            "--av-offset" => opts.av_offset_ms = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+            _ if pos == 0 => (out, pos) = (a.clone(), 1),
+            _ => opts.max_seconds = a.parse().ok(),
+        }
+    }
+    let dev = match mega65::live::pick(device.as_deref()) {
+        Ok(d) => d,
+        Err(e) => return println!("FAIL: {e:#}"),
+    };
+    let s = mega65::live::LiveStream::start(dev, || {});
+    // Up to two minutes for the stream to open (a permission prompt waits for a click).
+    let t = Instant::now();
+    while s.latest().is_none() && !s.finished() && t.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if let Some(e) = s.error() {
+        return println!("FAIL: {e}");
+    }
+    let r = match MovieRecorder::start(&s, &out, &opts) {
+        Ok(r) => r,
+        Err(e) => return println!("FAIL: {e:#}"),
+    };
+    println!("recording to {out}: {}, {} fps, {}", r.encoder.label(), r.fps, if r.has_sound() { "with sound" } else { "no sound" });
+    if let Some(p) = r.sound_problem() {
+        println!("sound: {p}");
+    }
+    let limit = Duration::from_secs_f64(opts.max_seconds.unwrap_or(5.0) + 30.0);
+    let t = Instant::now();
+    while !r.finished() && t.elapsed() < limit {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    match r.stop() {
+        Ok(m) => println!(
+            "{}: wrote {out}: {}x{} {:.2} s at {} fps, {} repeated, {:.1} MB, sound {} (shift {:+.1} ms, peak {:.3})",
+            if m.sound.is_some() && m.peak > 0.0 || !opts.sound { "OK" } else { "NO SOUND" },
+            m.width, m.height, m.seconds(), m.fps, m.repeated, m.bytes as f64 / 1e6,
+            m.sound.as_deref().unwrap_or("none"), m.sound_shift * 1000.0, m.peak
+        ),
         Err(e) => println!("FAIL: {e:#}"),
     }
 }

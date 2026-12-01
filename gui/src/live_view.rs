@@ -4,6 +4,7 @@
 use egui::{Color32, RichText, TextureHandle, TextureOptions};
 use mega65::live::{self, LiveDevice, LiveStream};
 use mega65::live_audio::{AudioRecorder, RecordOptions};
+use mega65::live_movie::{MovieOptions, MovieRecorder, MovieSummary};
 
 use crate::live_audio::LiveAudio;
 
@@ -14,6 +15,10 @@ pub struct LiveView {
     audio_error: Option<String>,
     recorder: Option<AudioRecorder>,
     rec_note: Option<(String, bool)>,
+    movie: Option<MovieRecorder>,
+    /// A stopped movie being finished (picture and sound put together).
+    movie_finishing: Option<std::sync::mpsc::Receiver<anyhow::Result<MovieSummary>>>,
+    movie_note: Option<(String, bool)>,
     tex: Option<TextureHandle>,
     seen: Option<u64>,
     devices: Option<Result<Vec<LiveDevice>, String>>,
@@ -59,10 +64,64 @@ impl LiveView {
     }
 
     pub fn stop(&mut self) {
+        self.stop_movie();
         self.stream = None;
         self.audio = None;
         self.note = None;
         self.stop_recording();
+    }
+
+    fn start_movie(&mut self) {
+        let Some(s) = &self.stream else { return };
+        let Some(p) = rfd::FileDialog::new().set_file_name("mega65-hdmi.mp4").add_filter("MP4 movie", &["mp4"]).save_file() else { return };
+        self.movie_note = None;
+        match MovieRecorder::start(s, p, &MovieOptions::default()) {
+            Ok(m) => {
+                if let Some(e) = m.sound_problem() {
+                    self.movie_note = Some((format!("recording without sound: {e}"), true));
+                }
+                self.movie = Some(m);
+            }
+            Err(e) => self.movie_note = Some((format!("could not record a movie: {e:#}"), true)),
+        }
+    }
+
+    /// Stop the movie; it is finished on a worker thread (a few seconds for a long one).
+    fn stop_movie(&mut self) {
+        let Some(m) = self.movie.take() else { return };
+        let f = m.stop_capture();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f.finish());
+        });
+        self.movie_finishing = Some(rx);
+    }
+
+    fn poll_movie(&mut self) {
+        if let Some(rx) = &self.movie_finishing {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.movie_finishing = None;
+                    self.movie_note = Some(match r {
+                        Ok(m) => {
+                            let sound = match (&m.sound, &m.sound_problem) {
+                                (Some(_), _) if m.peak == 0.0 => ", sound silent: is HDMI audio on in the MEGA65's config?".to_string(),
+                                (Some(_), _) => " with sound".to_string(),
+                                (None, Some(p)) => format!(", no sound ({p})"),
+                                (None, None) => ", no sound".to_string(),
+                            };
+                            (format!("saved {} ({:.1} s, {}x{}, {:.0} MB{sound})", m.path.display(), m.seconds(), m.width, m.height, m.bytes as f64 / 1e6), m.sound.is_some() && m.peak == 0.0)
+                        }
+                        Err(e) => (format!("movie failed: {e:#}"), true),
+                    });
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.movie_finishing = None,
+            }
+        }
+        if self.movie.as_ref().is_some_and(|m| m.finished()) {
+            self.stop_movie();
+        }
     }
 
     fn start_recording(&mut self) {
@@ -87,6 +146,7 @@ impl LiveView {
 
     /// Pick up the newest frame. Call once per GUI frame.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_movie();
         let Some(s) = &self.stream else { return };
         if let Some(f) = s.newer_than(self.seen) {
             self.seen = Some(f.seq);
@@ -103,6 +163,7 @@ impl LiveView {
         }
         if s.finished() {
             // Opening failed: keep the message, drop the stream so Start works again.
+            self.stop_movie();
             self.stream = None;
             self.audio = None;
         }
@@ -215,9 +276,37 @@ impl LiveView {
                 }
             }
         }
+        self.movie_controls(ui);
+    }
+
+    /// 🎬 Record movie / ■ Stop movie.
+    fn movie_controls(&mut self, ui: &mut egui::Ui) {
+        if let Some(m) = &self.movie {
+            let secs = m.seconds();
+            let label = format!("■ Stop movie  {}:{:04.1}  {:.0} MB", (secs / 60.0) as u32, secs % 60.0, m.bytes() as f64 / 1e6);
+            let tip = format!("{}\n{}, {} fps{}", m.path.display(), m.encoder.label(), m.fps, if m.has_sound() { ", with sound" } else { ", no sound" });
+            if ui.button(RichText::new(label).color(Color32::from_rgb(230, 90, 90))).on_hover_text(tip).clicked() {
+                self.stop_movie();
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        } else if self.movie_finishing.is_some() {
+            ui.add(egui::Spinner::new());
+            ui.label("finishing movie…");
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        } else if ui
+            .add_enabled(self.stream.is_some(), egui::Button::new("🎬 Record movie…"))
+            .on_hover_text("record picture and sound from the capture card as an MP4 movie (needs ffmpeg installed)")
+            .clicked()
+        {
+            self.start_movie();
+        }
     }
 
     pub fn note_ui(&self, ui: &mut egui::Ui) {
+        if let Some((n, err)) = &self.movie_note {
+            let t = RichText::new(n).small();
+            ui.label(if *err { t.color(Color32::from_rgb(230, 90, 90)) } else { t.weak() });
+        }
         if let Some((n, err)) = &self.note {
             let t = RichText::new(n).small();
             ui.label(if *err { t.color(Color32::from_rgb(230, 90, 90)) } else { t.weak() });

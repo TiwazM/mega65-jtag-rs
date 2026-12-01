@@ -8,7 +8,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,8 @@ pub struct Frame {
     pub rgb: Vec<u8>,
     /// Counts up for every frame the stream delivered.
     pub seq: u64,
+    /// When the frame came out of the video input (before conversion to RGB).
+    pub captured: Instant,
 }
 
 impl Frame {
@@ -159,10 +161,11 @@ fn open(dev: &LiveDevice) -> anyhow::Result<Camera> {
 fn read_frame(cam: &mut Camera, seq: u64) -> anyhow::Result<Frame> {
     guard("reading a frame", || {
         let buf = cam.frame()?;
+        let captured = Instant::now();
         let res = buf.resolution();
         let rgb = RgbFormat::write_output(buf.source_frame_format(), res, buf.buffer())?;
         let (w, h) = (res.width() as usize, res.height() as usize);
-        Ok(Frame { width: w as u32, height: h as u32, rgb: crop_padded_rows(rgb, w, h), seq })
+        Ok(Frame { width: w as u32, height: h as u32, rgb: crop_padded_rows(rgb, w, h), seq, captured })
     })
 }
 
@@ -193,7 +196,11 @@ struct Shared {
     frame: Option<Frame>,
     error: Option<String>,
     format: String,
+    /// Frame rate the input was opened at (0 = not open yet).
+    rate: u32,
     fps: f32,
+    /// Receivers of every frame (see [`LiveStream::subscribe`]).
+    sinks: Vec<mpsc::SyncSender<Frame>>,
 }
 
 /// A running capture on its own thread. The newest frame is kept; older
@@ -225,7 +232,11 @@ impl LiveStream {
                     Err(e) => return fail(e),
                 };
                 let f = cam.camera_format();
-                sh.lock().unwrap().format = format!("{}x{} {} @ {} Hz", f.width(), f.height(), f.format(), f.frame_rate());
+                {
+                    let mut s = sh.lock().unwrap();
+                    s.format = format!("{}x{} {} @ {} Hz", f.width(), f.height(), f.format(), f.frame_rate());
+                    s.rate = f.frame_rate();
+                }
                 let (mut seq, mut count, mut since) = (0u64, 0u32, Instant::now());
                 while !st.load(Ordering::Relaxed) {
                     match read_frame(&mut cam, seq) {
@@ -233,6 +244,8 @@ impl LiveStream {
                             seq += 1;
                             count += 1;
                             let mut s = sh.lock().unwrap();
+                            // A full receiver misses this frame; a gone one is dropped.
+                            s.sinks.retain(|t| !matches!(t.try_send(fr.clone()), Err(mpsc::TrySendError::Disconnected(_))));
                             s.frame = Some(fr);
                             s.error = None;
                             if since.elapsed() >= Duration::from_secs(1) {
@@ -272,6 +285,20 @@ impl LiveStream {
     /// e.g. "1280x720 MJPEG @ 60 Hz" once the stream is open.
     pub fn format(&self) -> String {
         self.shared.lock().unwrap().format.clone()
+    }
+
+    /// Frame rate the input was opened at (0 until it is open).
+    pub fn frame_rate(&self) -> u32 {
+        self.shared.lock().unwrap().rate
+    }
+
+    /// Get every new frame through a channel holding at most `queue` frames
+    /// (frames that arrive while it is full are skipped; their `seq` shows
+    /// the gap). Dropping the receiver unsubscribes.
+    pub fn subscribe(&self, queue: usize) -> mpsc::Receiver<Frame> {
+        let (tx, rx) = mpsc::sync_channel(queue);
+        self.shared.lock().unwrap().sinks.push(tx);
+        rx
     }
 
     /// Frames per second actually arriving.
