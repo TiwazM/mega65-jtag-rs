@@ -75,6 +75,8 @@ struct Settings {
     /// Screen tab: play the capture card's sound, at this volume (0..1).
     hdmi_sound: bool,
     hdmi_volume: f32,
+    /// MEGA65 CRT scanlines, set on every connect (off by default).
+    scanlines: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -164,6 +166,7 @@ impl Default for Settings {
             hdmi_4_3: false,
             hdmi_sound: false,
             hdmi_volume: 0.8,
+            scanlines: false,
         }
     }
 }
@@ -450,7 +453,7 @@ impl StudioApp {
                     self.last_error = None;
                     self.send_views();
                     self.send_watches();
-                    self.backend.send(Cmd::Scanlines(None));
+                    self.backend.send(Cmd::Scanlines(Some(self.s.scanlines)));
                 }
                 Event::Scanlines(on) => self.mega_scanlines = Some(on),
                 Event::Disconnected => {
@@ -1033,9 +1036,10 @@ impl StudioApp {
                 let mut sl = self.mega_scanlines.unwrap_or(false);
                 if ui
                     .add_enabled(self.connected && self.mega_scanlines.is_some(), egui::Checkbox::new(&mut sl, "Scanlines"))
-                    .on_hover_text("the MEGA65's own CRT scanline emulation, switched over the serial cable; a reset brings back the setting from the MEGA65's configuration")
+                    .on_hover_text("the MEGA65's own CRT scanline emulation, switched over the serial cable; Studio sets it this way whenever it connects (off unless you tick it), but a reset brings back the setting from the MEGA65's configuration")
                     .changed()
                 {
+                    self.s.scanlines = sl;
                     self.backend.send(Cmd::Scanlines(Some(sl)));
                 }
                 ui.checkbox(&mut self.s.hdmi_4_3, "4:3").on_hover_text("squeeze the picture to 4:3, for a MEGA65 set to 4:3 output that the card stretches to widescreen; off shows it as the card sends it");

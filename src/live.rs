@@ -55,6 +55,38 @@ impl Frame {
         Ok(())
     }
 
+    /// The picture resampled to a `aspect` width:height ratio at the same
+    /// height (e.g. 4/3 for a MEGA65 set to 4:3 that the card stretches to
+    /// widescreen). Each new pixel averages the source pixels it covers.
+    pub fn squeezed(&self, aspect: f64) -> Frame {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let nw = ((h as f64 * aspect).round() as usize).max(1);
+        if nw == w || w == 0 {
+            return self.clone();
+        }
+        let scale = w as f64 / nw as f64;
+        let mut rgb = vec![0u8; nw * h * 3];
+        for x in 0..nw {
+            let (x0, x1) = (x as f64 * scale, (x + 1) as f64 * scale);
+            for y in 0..h {
+                let row = &self.rgb[y * w * 3..(y + 1) * w * 3];
+                let mut acc = [0f64; 3];
+                let mut sx = x0.floor() as usize;
+                while (sx as f64) < x1 && sx < w {
+                    let cover = (x1.min(sx as f64 + 1.0) - x0.max(sx as f64)).max(0.0);
+                    for c in 0..3 {
+                        acc[c] += row[sx * 3 + c] as f64 * cover;
+                    }
+                    sx += 1;
+                }
+                for c in 0..3 {
+                    rgb[(y * nw + x) * 3 + c] = (acc[c] / (x1 - x0)).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        Frame { width: nw as u32, height: self.height, rgb, seq: self.seq, captured: self.captured }
+    }
+
     pub fn save_png(&self, path: &std::path::Path) -> anyhow::Result<()> {
         self.write_png(std::io::BufWriter::new(std::fs::File::create(path)?))
     }
@@ -330,6 +362,17 @@ mod tests {
         assert_eq!(choose_format(&all), Some(f(1280, 720, 60)));
         assert_eq!(choose_format(&[f(1920, 1080, 30), f(640, 480, 60)]), Some(f(1920, 1080, 30)));
         assert_eq!(choose_format(&[f(640, 480, 60)]), None);
+    }
+
+    #[test]
+    fn squeezes_to_4_3() {
+        let mut rgb = Vec::new();
+        for x in 0..8u8 {
+            rgb.extend([x * 10, 0, 255]);
+        }
+        let f = Frame { width: 8, height: 1, rgb, seq: 0, captured: Instant::now() }.squeezed(4.0);
+        assert_eq!((f.width, f.height), (4, 1));
+        assert_eq!(f.rgb, vec![5, 0, 255, 25, 0, 255, 45, 0, 255, 65, 0, 255]);
     }
 
     #[test]

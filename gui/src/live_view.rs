@@ -268,9 +268,10 @@ impl LiveView {
             self.start(ctx, device_name);
         }
         let frame = self.stream.as_ref().and_then(|s| s.latest());
-        if ui.add_enabled(frame.is_some(), egui::Button::new("📷 Snapshot…")).on_hover_text("save the current picture as a PNG").clicked() {
+        if ui.add_enabled(frame.is_some(), egui::Button::new("📷 Snapshot…")).on_hover_text("save the current picture as a PNG (squeezed to 4:3 when 4:3 is ticked)").clicked() {
             if let Some(f) = frame {
                 if let Some(p) = rfd::FileDialog::new().set_file_name("mega65-hdmi.png").add_filter("PNG", &["png"]).save_file() {
+                    let f = if self.movie_4_3 { f.squeezed(4.0 / 3.0) } else { f };
                     self.note = Some(match f.save_png(&p) {
                         Ok(()) => (format!("saved {} ({}x{})", p.display(), f.width, f.height), false),
                         Err(e) => (format!("could not save: {e:#}"), true),
